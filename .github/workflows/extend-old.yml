@@ -1,0 +1,101 @@
+# 2015年より前のデータを足す（1回だけ手動で実行）。今あるファイルはそのまま残す
+#   為替・金・原油・ナスダック・S&P500 … HistData の1年分ファイル（銘柄ごとに配布の始まる年から2014年まで）
+#   US30                               … Dukascopy の日ごとのファイル（年ごとに分けて並行。データの無い年は空のまま）
+name: Extend older data
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: data
+jobs:
+  hist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {symbol: USDJPY, from: 2000}
+          - {symbol: EURUSD, from: 2000}
+          - {symbol: GBPUSD, from: 2000}
+          - {symbol: USDCHF, from: 2000}
+          - {symbol: USDCAD, from: 2000}
+          - {symbol: AUDUSD, from: 2000}
+          - {symbol: EURJPY, from: 2002}
+          - {symbol: GBPJPY, from: 2002}
+          - {symbol: AUDJPY, from: 2002}
+          - {symbol: XAUUSD, from: 2009}
+          - {symbol: USOIL, from: 2010}
+          - {symbol: USTECH, from: 2010}
+          - {symbol: US500, from: 2010}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy
+      - run: rm -rf data && python scripts/build.py old ${{ matrix.symbol }} ${{ matrix.from }} 2014
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: old-${{ matrix.symbol }}
+          path: data/${{ matrix.symbol }}
+          if-no-files-found: ignore
+          retention-days: 2
+
+  us30:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2010, 2011, 2012, 2013, 2014]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy
+      - run: rm -rf data && python scripts/build.py months US30 ${{ matrix.year }}-01 ${{ matrix.year }}-12
+        env:
+          CONC: '2'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: old-US30-${{ matrix.year }}
+          path: data/US30
+          if-no-files-found: ignore
+          retention-days: 2
+
+  publish:
+    needs: [hist, us30]
+    if: ${{ !cancelled() }}   # 一部が失敗しても、取れた分は公開する
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: まとめる（2015年より前のファイルだけを足す。今あるファイルは上書きしない）
+        run: |
+          for d in artifacts/old-*; do
+            sym=${d#artifacts/old-}; sym=${sym%%-*}
+            mkdir -p data/$sym
+            for f in "$d"/*.bin; do
+              [ -e "$f" ] || continue
+              n=$(basename "$f"); [ "${n:0:4}" -lt 2015 ] && cp -n "$f" data/$sym/
+            done
+          done
+          python scripts/build.py finalize
+      - name: 公開（履歴を残さず1コミットで上書き）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan snapshot
+          git add -A scripts .github data README.md
+          git commit -q -m "データ更新（2015年より前を追加） $(date -u +%Y-%m-%d)"
+          git push -f origin snapshot:main
